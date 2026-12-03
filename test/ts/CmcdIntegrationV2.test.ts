@@ -88,6 +88,13 @@ describe('CmcdIntegration v2', () => {
     emit('playing', { timestamp: playingAt });
   };
 
+  const stall = (from: number, to: number) => {
+    state.stalled = true;
+    emit('stallstarted', { timestamp: from });
+    state.stalled = false;
+    emit('stallended', { timestamp: to });
+  };
+
   beforeEach(() => {
     handlers = {};
     state = {
@@ -394,6 +401,37 @@ describe('CmcdIntegration v2', () => {
     });
   });
 
+  describe('maxOrigins', () => {
+    const urlOf = (index: number) => `https://cdn${index}.example.com/seg.m4s`;
+
+    it('keeps the state of 16 origins by default', async () => {
+      startPlayback();
+      for (let index = 0; index < 16; index++) {
+        await dataOf(HttpRequestType.MEDIA_VIDEO, urlOf(index));
+      }
+      stall(10_000, 10_500);
+
+      expect((await dataOf(HttpRequestType.MEDIA_VIDEO, urlOf(0))).bs).toBe(true);
+    });
+
+    it('drops the state of the least recently used origin above the configured maximum', async () => {
+      integration = create({ maxOrigins: 2 });
+      startPlayback();
+      for (let index = 0; index < 3; index++) {
+        await dataOf(HttpRequestType.MEDIA_VIDEO, urlOf(index));
+      }
+      stall(10_000, 10_500);
+
+      // The state of origin 0 was dropped before the stall.
+      expect((await dataOf(HttpRequestType.MEDIA_VIDEO, urlOf(0))).bs).toBeUndefined();
+      expect((await dataOf(HttpRequestType.MEDIA_VIDEO, urlOf(2))).bs).toBe(true);
+    });
+
+    it.each([0, -1, 1.5, NaN, '4' as unknown as number])('rejects %p', (maxOrigins) => {
+      expect(() => create({ maxOrigins })).toThrow('maxOrigins');
+    });
+  });
+
   describe('media start delay (msd)', () => {
     it('is the time from play to playing, sent once with the next request', async () => {
       emit('play', { timestamp: 1000 });
@@ -464,13 +502,6 @@ describe('CmcdIntegration v2', () => {
   });
 
   describe('buffer starvation (bsa, bsd, bsda)', () => {
-    const stall = (from: number, to: number) => {
-      state.stalled = true;
-      emit('stallstarted', { timestamp: from });
-      state.stalled = false;
-      emit('stallended', { timestamp: to });
-    };
-
     it('counts rebufferings and their durations', async () => {
       startPlayback();
       let data = await dataOf();
