@@ -100,7 +100,7 @@ Additional keys in v2:
 
 Rebuffering excludes stalls during startup and seeking; a seek ends an ongoing rebuffering. In v2, `bs` is reported once to each origin after a stall. With `PlaybackConfig.autoplay`, `msd` is measured from the `Play` event of the autoplay.
 
-`sn`, `bsa`, `bsda`, `dfa` and `msd` continue across sources until the application sets a new session id with `setSessionId`. A new session id resets them. `bs`, `bsd` and `ec` are buffered per origin for up to 16 origins; the least recently used origin is dropped. `sn` keeps increasing for a dropped origin.
+`sn`, `bsa`, `bsda`, `dfa` and `msd` continue across sources until the application sets a new session id with `setSessionId`. A new session id resets them. `bs`, `bsd` and `ec` are buffered per origin for up to 16 origins (`CmcdConfig.maxOrigins`); the least recently used origin is dropped. `sn` keeps increasing for a dropped origin.
 
 Not implemented:
 - `nr`, `cs`: no reliable source

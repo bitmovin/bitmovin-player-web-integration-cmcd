@@ -74,6 +74,11 @@ export interface CmcdConfig {
    * `sessionId` and `contentId` are shared with Request Mode.
    */
   eventTargets?: CmcdEventTarget[];
+  /**
+   * v2 Request Mode only: maximum number of origins with own `bs`, `bsd` and `ec` state. The least recently used origin is dropped.
+   * An integer of at least 1. Default: 16.
+   */
+  maxOrigins?: number;
 }
 
 /**
@@ -114,8 +119,8 @@ function appendCmcdQueryArg(url: string, cmcdQueryArg: string): string {
  */
 const RTP_ENCODED_BITRATE_FACTOR = 5;
 
-/** Maximum number of origins with own `bs`, `bsd` and `ec` state. The least recently used one is dropped. */
-const MAX_TARGETS = 16;
+/** Default of `CmcdConfig.maxOrigins` */
+const DEFAULT_MAX_ORIGINS = 16;
 
 /**
  * Backgrounded (`bg`): a hidden page means that all its players are hidden, e.g. after switching the tab or
@@ -175,7 +180,7 @@ export class CmcdIntegration {
 
   // Session state for v2 keys, reset on a new session id
   /** State per origin, in order of last use */
-  private targets = new CmcdTargetRegistry((origin) => this.createTarget(origin), MAX_TARGETS);
+  private targets: CmcdTargetRegistry<CmcdDestinationState>;
   /** Next `sn` per origin. Kept when the origin state is dropped, so `sn` keeps increasing within the session. */
   private nextSequenceNumbers = new Map<string, number>();
   /** `ec` and `bsd` of the session, for origins without a report in this session yet */
@@ -193,6 +198,11 @@ export class CmcdIntegration {
     this.customKeys = config.customKeys || [];
     this.version = config.version === 2 ? CmcdVersionNumbers.v2 : CmcdVersionNumbers.v1;
     this.keys = CMCD_KEYS[this.version];
+    const maxOrigins = config.maxOrigins === undefined ? DEFAULT_MAX_ORIGINS : config.maxOrigins;
+    if (typeof maxOrigins !== 'number' || maxOrigins < 1 || Math.floor(maxOrigins) !== maxOrigins) {
+      throw new Error('`CmcdConfig.maxOrigins` must be an integer of at least 1, but is ' + maxOrigins);
+    }
+    this.targets = new CmcdTargetRegistry((origin) => this.createTarget(origin), maxOrigins);
     this.resetSourceState();
     this.resetSessionState();
 
