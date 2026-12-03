@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-03
 ### Added
 - Opt-in CMCD v2 (CTA-5004-B) Request Mode with `CmcdConfig.version: 2`. Sends `v=2`, inner lists with object type parameters, `pr` in `CMCD-Status`, `cid` of up to 128 characters, and the new keys `sta`, `sn`, `msd`, `pt`, `bg`, `bsa`, `bsd`, `bsda`, `ec`, `lb`, `tbl`, `pb`, `dfa` and `ltc`. Without `version`, or with `version: 1`, the output is unchanged.
 - Opt-in CMCD v2 Event Mode with `CmcdConfig.eventTargets`. Sends `application/cmcd` POST reports per target for the events `ps`, `e`, `t`, `rr`, `b`, `c`, `h`, `m`, `um`, `pr`, `pc`, `pe`, `bc`, `abs`, `abe`, `as`, `ae`, `sk` and `ce`, with per-target event and key filters, batching, `Authorization` header, custom keys, URL filter for the `url` key, retry with backoff (respecting `Retry-After`), a request timeout, and `keepalive` for the reports sent when the page or the player ends. Request Mode output is unchanged.
@@ -82,7 +84,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 - Initial CMCD release (Beta)
 
-[Unreleased]: https://github.com/bitmovin/bitmovin-player-web-integration-cmcd/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/bitmovin/bitmovin-player-web-integration-cmcd/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/bitmovin/bitmovin-player-web-integration-cmcd/compare/v0.6.2...v1.0.0
 [0.6.2]: https://github.com/bitmovin/bitmovin-player-web-integration-cmcd/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/bitmovin/bitmovin-player-web-integration-cmcd/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/bitmovin/bitmovin-player-web-integration-cmcd/compare/v0.5.0...v0.6.0
