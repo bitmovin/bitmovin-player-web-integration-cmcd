@@ -19,6 +19,7 @@ import {
   PlayerAPI,
   PlayerEvent,
   PlayerEventBase,
+  PlayerEventCallback,
   SegmentInfo,
   TimeMode,
   VideoAdaptationData,
@@ -159,24 +160,25 @@ export class CmcdIntegration {
   /** Keys of the configured version. Data of other keys is not collected. */
   private keys: CmcdKeyTable;
   private player?: PlayerAPI;
-  private stalledSinceLastRequest: boolean;
-  private currentVideoQuality: { bandwidth: number; id: string } | null;
-  private currentAudioQuality: { bandwidth: number; id: string } | null;
-  private isSeekingOrTimeshiftingOrStartup: boolean;
-  private lastMeasuredThroughputAudio: number;
-  private lastMeasuredThroughputVideo: number;
-  private manifestType: CmcdStreamingFormatToken | null;
+  // Source state below is set by `resetSourceState()`
+  private stalledSinceLastRequest!: boolean;
+  private currentVideoQuality!: { bandwidth: number; id: string } | null;
+  private currentAudioQuality!: { bandwidth: number; id: string } | null;
+  private isSeekingOrTimeshiftingOrStartup!: boolean;
+  private lastMeasuredThroughputAudio!: number;
+  private lastMeasuredThroughputVideo!: number;
+  private manifestType!: CmcdStreamingFormatToken | null;
   private warnOnce = createWarnOnce();
   /** Player event listeners, to remove them from a replaced player */
   private listeners: { event: PlayerEvent; callback: (event?: any) => void }[] = [];
 
   // Source state for v2 keys
   /** Time of the first `Play` event of the source, `null` if none yet */
-  private playRequestedAt: number | null;
+  private playRequestedAt!: number | null;
   /** First `Playing` event of the source received */
-  private hasStarted: boolean;
-  private isSeeking: boolean;
-  private hasFatalError: boolean;
+  private hasStarted!: boolean;
+  private isSeeking!: boolean;
+  private hasFatalError!: boolean;
 
   // Session state for v2 keys, reset on a new session id
   /** State per origin, in order of last use */
@@ -247,7 +249,7 @@ export class CmcdIntegration {
         return;
       }
       this.listeners.push({ event, callback });
-      player.on(event, callback);
+      player.on(event, callback as PlayerEventCallback);
     };
     const setSeeking = (seeking: boolean, event?: PlayerEventBase) => {
       if (seeking) {

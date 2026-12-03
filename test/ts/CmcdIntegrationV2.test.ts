@@ -249,7 +249,9 @@ describe('CmcdIntegration v2', () => {
     const setVisibility = (value: string) =>
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
 
-    afterEach(() => setVisibility('visible'));
+    afterEach(() => {
+      setVisibility('visible');
+    });
 
     it('is sent while the page is hidden', async () => {
       setVisibility('hidden');

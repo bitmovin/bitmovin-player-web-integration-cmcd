@@ -299,7 +299,7 @@ describe('Cmcd', () => {
     it('should assign each key to its header', () => {
       const shards: Record<string, string[]> = {};
       for (const key of Object.keys(CMCD_V1_KEYS) as (keyof CmcdDataV1)[]) {
-        (shards[CMCD_V1_KEYS[key]!.header] ||= []).push(key);
+        (shards[CMCD_V1_KEYS[key]!.header!] ||= []).push(key);
       }
       expect(shards).toEqual({
         [CmcdHeaderType.Object]: ['br', 'd', 'ot', 'tb'],

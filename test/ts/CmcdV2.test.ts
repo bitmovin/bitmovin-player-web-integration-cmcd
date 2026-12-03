@@ -241,7 +241,7 @@ describe('CMCD v2 encoding', () => {
     it('8.1.8 assigns the implemented keys to the same headers', () => {
       const shards: Record<string, string[]> = {};
       for (const key of Object.keys(CMCD_V2_KEYS) as (keyof CmcdDataV2)[]) {
-        (shards[CMCD_V2_KEYS[key]!.header] ||= []).push(key);
+        (shards[CMCD_V2_KEYS[key]!.header!] ||= []).push(key);
       }
       // 8.1.8 without the keys that are not implemented (cs, nr, tpb)
       expect(shards).toEqual({
