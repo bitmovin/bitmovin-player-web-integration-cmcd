@@ -61,6 +61,8 @@ export const MAX_QUEUED_RECORDS = 200;
 /** First retry delay after a 429, 5xx or network error. Doubles with each further failure, up to `RETRY_MAX_DELAY_MS`. */
 export const RETRY_BASE_DELAY_MS = 2000;
 export const RETRY_MAX_DELAY_MS = 120000;
+/** Largest `setTimeout` delay. Browsers run a longer one at once. */
+const MAX_TIMER_DELAY_MS = 2147483647;
 /** A request without response after this time is aborted and retried. */
 export const REQUEST_TIMEOUT_MS = 10000;
 /** Browsers limit the bodies of all pending keepalive requests to 64 KiB in total. */
@@ -380,7 +382,7 @@ export class CmcdEventReporter {
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.flush();
-    }, Math.max(backoff, retryAfter));
+    }, Math.min(Math.max(backoff, retryAfter), MAX_TIMER_DELAY_MS));
   }
 
   private trimQueue(): void {

@@ -273,6 +273,18 @@ describe('CmcdEventReporter', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('limits a very long Retry-After to the largest timer delay', async () => {
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve({ status: 503, headers: { get: (name: string) => (name === 'Retry-After' ? '3000000' : null) } })
+    );
+    add(create(), 'a');
+    await settle();
+    jest.advanceTimersByTime(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(2147483647);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('counts a failed forced flush in several chunks as one failure', async () => {
     responses = [500, 500, 500];
     const reporter = create({ events: ['rr'], urlFilter: 'full', batchSize: 10 });
