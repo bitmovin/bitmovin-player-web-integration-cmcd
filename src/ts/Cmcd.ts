@@ -584,7 +584,7 @@ export class CmcdCustomKey {
 
   // Header type must be set if HTTP header mode is used (`CmcdConfig.useQueryArgs = false`).
   // `null` if not set or invalid.
-  public readonly type: CmcdHeaderType;
+  public readonly type: CmcdHeaderType | null;
 
   constructor(key: string, value: string | number, headerType?: CmcdHeaderType) {
     /**
@@ -601,7 +601,7 @@ export class CmcdCustomKey {
     // v1: key names are not checked against RFC 8941, which only allows lowercase.
     this.key = key;
     this.value = value;
-    this.type = Object.values(CmcdHeaderType).includes(headerType) ? headerType : null;
+    this.type = headerType !== undefined && Object.values(CmcdHeaderType).includes(headerType) ? headerType : null;
   }
 
   /**

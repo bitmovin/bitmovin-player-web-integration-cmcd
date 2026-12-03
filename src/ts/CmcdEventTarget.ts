@@ -150,7 +150,10 @@ export class CmcdEventReporter {
   private stopped: 'gone' | 'destroyed' | null = null;
 
   /** Expects a valid `config.url`. Invalid optional settings fall back to their default. */
-  constructor(config: CmcdEventTarget, private readonly warn: (message: string) => void) {
+  constructor(
+    config: CmcdEventTarget,
+    private readonly warn: (message: string) => void
+  ) {
     const { intervalMs, batchSize } = config;
     this.url = config.url;
     this.events = Array.isArray(config.events) ? config.events : DEFAULT_EVENTS;
@@ -379,10 +382,13 @@ export class CmcdEventReporter {
     const backoff = Math.min(RETRY_BASE_DELAY_MS * Math.pow(2, this.failures - 1), RETRY_MAX_DELAY_MS);
     this.clearRetryTimer();
     // The maximum applies to the backoff only, not to the server's `Retry-After`.
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
-      this.flush();
-    }, Math.min(Math.max(backoff, retryAfter), MAX_TIMER_DELAY_MS));
+    this.retryTimer = setTimeout(
+      () => {
+        this.retryTimer = null;
+        this.flush();
+      },
+      Math.min(Math.max(backoff, retryAfter), MAX_TIMER_DELAY_MS)
+    );
   }
 
   private trimQueue(): void {

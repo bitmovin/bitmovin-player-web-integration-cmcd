@@ -67,26 +67,26 @@ describe('CmcdIntegration', () => {
     config.useQueryArgs = false;
     config.customKeys = [new CmcdCustomKey('com.example-myCustomKey', 'value')];
 
-    expect(() => new CmcdIntegration(config)).toThrowError();
+    expect(() => new CmcdIntegration(config)).toThrow();
   });
 
   it('should not throw an error if custom keys with headerType are added when useQueryArgs is false', async () => {
     config.useQueryArgs = false;
     config.customKeys = [new CmcdCustomKey('com.example-myCustomKey', 'value', CmcdHeaderType.Request)];
 
-    expect(() => new CmcdIntegration(config)).not.toThrowError();
+    expect(() => new CmcdIntegration(config)).not.toThrow();
   });
 
   it('should not throw an error if custom keys without headerType are added when useQueryArgs is true', async () => {
     config.useQueryArgs = true;
     config.customKeys = [new CmcdCustomKey('com.example-myCustomKey', 'value')];
-    expect(() => new CmcdIntegration(config)).not.toThrowError();
+    expect(() => new CmcdIntegration(config)).not.toThrow();
   });
 
   it('should not throw an error if custom keys with headerType are added when useQueryArgs is true', async () => {
     config.useQueryArgs = true;
     config.customKeys = [new CmcdCustomKey('com.example-myCustomKey', 'value', CmcdHeaderType.Request)];
-    expect(() => new CmcdIntegration(config)).not.toThrowError();
+    expect(() => new CmcdIntegration(config)).not.toThrow();
   });
 
   it('should throw an error if at least on custom key without headerType is added when useQueryArgs is false', async () => {
@@ -97,7 +97,7 @@ describe('CmcdIntegration', () => {
       new CmcdCustomKey('com.example-myCustomKey3', 'value3', CmcdHeaderType.Request),
     ];
 
-    expect(() => new CmcdIntegration(config)).toThrowError();
+    expect(() => new CmcdIntegration(config)).toThrow();
   });
 
   describe('preprocessHttpRequest', () => {
@@ -241,7 +241,7 @@ describe('CmcdIntegration', () => {
         body: new ArrayBuffer(0),
         elapsedTime,
         length,
-      } as unknown as Parameters<CmcdIntegration['preprocessHttpResponse']>[1]);
+      }) as unknown as Parameters<CmcdIntegration['preprocessHttpResponse']>[1];
 
     const getMeasuredThroughput = async (type: HttpRequestType) => {
       const request: HttpRequest = {
