@@ -1,13 +1,16 @@
 {
   "files": ["src/ts/CmcdIntegration.ts"],
   "compilerOptions": {
+    "strict": false,
     "noImplicitAny": true,
-    "module": "es6",
-    "moduleResolution": "node",
+    "module": "es2015",
+    "moduleResolution": "bundler",
     "target": "es5",
+    "ignoreDeprecations": "6.0",
     "declaration": true,
+    "rootDir": "src/ts",
     "outDir": "dist/js",
     "sourceMap": true,
-    "lib": ["es2016", "es2015.promise", "dom"]
+    "lib": ["es2016", "es2017.object", "dom"]
   }
 }

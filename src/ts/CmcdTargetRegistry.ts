@@ -14,7 +14,10 @@ export function toOrigin(url: string): string {
 export class CmcdTargetRegistry<T> {
   private readonly targets = new Map<string, T>();
 
-  constructor(private readonly createTarget: (key: string) => T, private readonly maxTargets: number) {}
+  constructor(
+    private readonly createTarget: (key: string) => T,
+    private readonly maxTargets: number
+  ) {}
 
   /** State of the destination `key`, marked as most recently used */
   get(key: string): T {

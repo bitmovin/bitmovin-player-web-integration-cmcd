@@ -312,8 +312,8 @@ describe('Cmcd', () => {
 
   describe('CmcdCustomKey', () => {
     it('should throw for key names without hyphenated prefix', () => {
-      expect(() => new CmcdCustomKey('mykey', 1)).toThrowError();
-      expect(() => new CmcdCustomKey('com.example-', 1)).toThrowError();
+      expect(() => new CmcdCustomKey('mykey', 1)).toThrow();
+      expect(() => new CmcdCustomKey('com.example-', 1)).toThrow();
     });
 
     it('should keep key and value', () => {

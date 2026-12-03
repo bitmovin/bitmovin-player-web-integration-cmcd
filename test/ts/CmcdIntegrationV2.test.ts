@@ -1,5 +1,5 @@
 import { describe, beforeEach, afterEach, it, expect, jest } from '@jest/globals';
-import { HttpRequestMethod, HttpRequestType, HttpResponseType, PlayerAPI } from 'bitmovin-player';
+import { HttpRequestMethod, HttpRequestType, HttpResponseType, PlayerAPI, TimeMode } from 'bitmovin-player';
 import { CmcdConfig, CmcdIntegration, CustomKey, HeaderType } from '../../src/ts/CmcdIntegration';
 import { CmcdDataV2, cmcdDataToHeader } from '../../src/ts/Cmcd';
 import { playerExports } from './helpers/playerExports';
@@ -710,7 +710,7 @@ describe('CmcdIntegration v2', () => {
       startPlayback();
 
       expect((await dataOf()).pt).toBeCloseTo(12345.6);
-      expect(mockPlayer.getCurrentTime).toHaveBeenLastCalledWith('relativetime');
+      expect(mockPlayer.getCurrentTime).toHaveBeenLastCalledWith('relativetime' as TimeMode);
     });
 
     it('is the wallclock time for live', async () => {
