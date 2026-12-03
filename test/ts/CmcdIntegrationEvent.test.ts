@@ -1026,7 +1026,7 @@ describe('CmcdIntegration Event Mode', () => {
         off: (event: string, handler: (event?: unknown) => void) => {
           otherHandlers[event] = (otherHandlers[event] || []).filter((registered) => registered !== handler);
         },
-      } as unknown as PlayerAPI);
+      }) as unknown as PlayerAPI;
     const emitOther = (event: string, data: object = {}) =>
       (otherHandlers[event] || [])
         .slice()
