@@ -18,7 +18,7 @@ import { CmcdDestinationState } from './CmcdDestinationState';
  * - `full`: without the fragment
  * - `noQuery`: without query and fragment
  * - `origin`: scheme, host and port
- * - a function that returns the value to send, or `null` to omit the key
+ * - a function that returns the value to send. If it returns `null` or an empty string, or throws, `noQuery` is used.
  */
 export type CmcdUrlFilter = 'full' | 'noQuery' | 'origin' | ((url: string) => string | null);
 
@@ -58,7 +58,7 @@ const EVENT_REQUIRED_KEY: { [event: string]: string } = { ps: 'sta', e: 'ec', ce
 
 /** Maximum number of queued records. The oldest record is dropped. */
 export const MAX_QUEUED_RECORDS = 200;
-/** First retry delay after a 429, 5xx or network error. Doubles with each further failure. */
+/** First retry delay after a 429, 5xx or network error. Doubles with each further failure, up to `RETRY_MAX_DELAY_MS`. */
 export const RETRY_BASE_DELAY_MS = 2000;
 export const RETRY_MAX_DELAY_MS = 120000;
 /** A request without response after this time is aborted and retried. */
@@ -66,8 +66,8 @@ export const REQUEST_TIMEOUT_MS = 10000;
 /** Browsers limit the bodies of all pending keepalive requests to 64 KiB in total. */
 export const KEEPALIVE_BUDGET_BYTES = 64000;
 
-/** Body bytes of the pending keepalive requests of all targets. Records are ASCII, so length = bytes. */
-let keepaliveBytesInFlight = 0;
+/** Body bytes of the pending keepalive requests of all targets. Records are ASCII, so length = bytes. Exported for tests. */
+export const keepaliveBudget = { bytesInFlight: 0 };
 
 /** The part of `url` that `filter` allows, or `null` */
 export function filterUrl(url: string, filter: CmcdUrlFilter): string | null {
@@ -83,6 +83,24 @@ export function filterUrl(url: string, filter: CmcdUrlFilter): string | null {
   }
   parsed.hash = '';
   return parsed.href;
+}
+
+/**
+ * `url` value of a request URL. The key is required in `rr`, so a failing filter falls back to `noQuery`,
+ * then to the origin, then to the unchanged URL.
+ */
+function toUrlValue(url: string, filter: CmcdUrlFilter): string {
+  for (const candidate of [filter, 'noQuery', 'origin'] as CmcdUrlFilter[]) {
+    try {
+      const value = filterUrl(url, candidate);
+      if (value) {
+        return value;
+      }
+    } catch {
+      // Next candidate
+    }
+  }
+  return url;
 }
 
 /** Delay of a `Retry-After` header (seconds or HTTP date) in ms, 0 if none */
@@ -114,13 +132,17 @@ export class CmcdEventReporter {
   private readonly customKeys: CmcdCustomKey[];
   private readonly urlFilter: CmcdUrlFilter;
   private intervalTimer: ReturnType<typeof setInterval> | null = null;
-  /** Rebuffering since the prior report (`bs`) */
-  private starved = false;
 
   private queue: string[] = [];
   /** Number of pending requests */
   private inFlight = 0;
+  /** Failed flushes in a row */
   private failures = 0;
+  private flushCount = 0;
+  /** Last flush that counted as failure. All chunks of a forced flush count once. */
+  private lastFailedFlush = -1;
+  /** Counts the session ids, to ignore a 410 to a request of a previous session */
+  private sessionCount = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** `gone`: 410 response, until the next session. `destroyed`: for good. */
   private stopped: 'gone' | 'destroyed' | null = null;
@@ -145,15 +167,10 @@ export class CmcdEventReporter {
     return !this.stopped && this.events.indexOf(type) !== -1;
   }
 
-  /** A rebuffering started, so the next report carries `bs`. */
-  public markStarved(): void {
-    this.starved = true;
-  }
-
   /** New session id. A target stopped by 410 is used again. */
   public resetSession(): void {
     this.state.reset();
-    this.starved = false;
+    this.sessionCount++;
     if (this.stopped === 'gone') {
       this.stopped = null;
     }
@@ -161,7 +178,7 @@ export class CmcdEventReporter {
 
   /** Calls `onTick` every `intervalMs`, unless it is 0. */
   public startInterval(onTick: () => void): void {
-    if (this.intervalMs > 0 && this.intervalTimer === null) {
+    if (this.stopped !== 'destroyed' && this.intervalMs > 0 && this.intervalTimer === null) {
       this.intervalTimer = setInterval(onTick, this.intervalMs);
     }
   }
@@ -179,21 +196,16 @@ export class CmcdEventReporter {
    */
   public report(data: CmcdEventData, requestUrl?: string, customKeys: CmcdCustomKey[] = []): void {
     this.state.addTo(data, CMCD_V2_EVENT_KEYS);
-    if (this.starved) {
+    if (this.state.takeStarved()) {
       data.bs = true;
     }
     // Also the reports while the rebuffering lasts carry `bs`.
-    this.starved = data.sta === CmcdPlayStateToken.Rebuffering;
+    if (data.sta === CmcdPlayStateToken.Rebuffering) {
+      this.state.markStarved();
+    }
 
     if (requestUrl) {
-      try {
-        const url = filterUrl(requestUrl, this.urlFilter);
-        if (url) {
-          data.url = url;
-        }
-      } catch {
-        // Not sent
-      }
+      data.url = toUrlValue(requestUrl, this.urlFilter);
     }
     if (this.keys) {
       const requiredKey = EVENT_REQUIRED_KEY[data.e!];
@@ -226,22 +238,23 @@ export class CmcdEventReporter {
     this.clearRetryTimer();
     const records = this.queue;
     this.queue = [];
+    const flushId = ++this.flushCount;
     if (!force) {
-      this.send(records, false);
+      this.send(records, false, flushId);
       return;
     }
     let chunk: string[] = [];
     let size = 0;
     for (const record of records) {
       if (chunk.length > 0 && size + record.length + 1 > KEEPALIVE_BUDGET_BYTES) {
-        this.send(chunk, true);
+        this.send(chunk, true, flushId);
         chunk = [];
         size = 0;
       }
       chunk.push(record);
       size += record.length + 1;
     }
-    this.send(chunk, true);
+    this.send(chunk, true, flushId);
   }
 
   /** Sends the queued records, then drops the queue and the timers. Pending requests are not cancelled. */
@@ -253,28 +266,41 @@ export class CmcdEventReporter {
     this.clearRetryTimer();
   }
 
-  private send(records: string[], keepalive: boolean): void {
+  private send(records: string[], keepalive: boolean, flushId: number): void {
     const body = cmcdEventRecordsToBody(records);
     // Without keepalive if the shared budget is used up. Such a request may not outlive the page.
-    const usesKeepalive = keepalive && keepaliveBytesInFlight + body.length <= KEEPALIVE_BUDGET_BYTES;
+    const usesKeepalive = keepalive && keepaliveBudget.bytesInFlight + body.length <= KEEPALIVE_BUDGET_BYTES;
     if (usesKeepalive) {
-      keepaliveBytesInFlight += body.length;
+      keepaliveBudget.bytesInFlight += body.length;
     }
     const headers: { [name: string]: string } = { 'Content-Type': 'application/cmcd' };
     if (this.authorization) {
       headers.Authorization = this.authorization;
     }
+    const sessionCount = this.sessionCount;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timeout = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
-    const settle = () => {
+    let settled = false;
+    /** Ends the request once: by response, error or timeout. Returns `false` if it already ended. */
+    const settle = (): boolean => {
+      if (settled) {
+        return false;
+      }
+      settled = true;
       this.inFlight--;
       if (usesKeepalive) {
-        keepaliveBytesInFlight -= body.length;
+        keepaliveBudget.bytesInFlight -= body.length;
       }
-      if (timeout !== null) {
-        clearTimeout(timeout);
-      }
+      clearTimeout(timeout);
+      return true;
     };
+    // The abort rejects the request. Without AbortController, the request keeps running, but its late result is ignored.
+    const timeout = setTimeout(() => {
+      if (controller) {
+        controller.abort();
+      } else if (settle()) {
+        this.retry(records, 0, flushId);
+      }
+    }, REQUEST_TIMEOUT_MS);
 
     this.inFlight++;
     let response: Promise<Response>;
@@ -291,56 +317,70 @@ export class CmcdEventReporter {
     }
     response.then(
       (result) => {
-        settle();
-        this.onResponse(records, result);
+        if (settle()) {
+          this.onResponse(records, result, flushId, sessionCount);
+        }
       },
       () => {
-        settle();
-        this.retry(records, 0);
+        if (settle()) {
+          this.retry(records, 0, flushId);
+        }
       }
     );
   }
 
-  private onResponse(records: string[], response: Response): void {
+  private onResponse(records: string[], response: Response, flushId: number, sessionCount: number): void {
     const status = response.status;
+    if (status === 429 || status >= 500) {
+      this.retry(records, getRetryAfter(response), flushId);
+      return;
+    }
+    if (status === 410) {
+      // A 410 to a request of a previous session does not stop the target in the current one.
+      if (sessionCount === this.sessionCount) {
+        this.warn(`CMCD: ${this.url} responded 410, stopped until the next session`);
+        this.stopped = 'gone';
+        this.queue = [];
+        this.clearRetryTimer();
+      }
+      return;
+    }
     if (status >= 200 && status < 300) {
-      this.failures = 0;
       // The redirect status is not exposed: 301, 302 and 303 turn the POST into a GET without body, 307 and 308 keep it.
       if (response.redirected) {
         this.warn(
           `CMCD: ${this.url} was redirected. Reports are lost unless it is a 307 or 308 redirect; use the final URL.`
         );
       }
-      if (this.queue.length >= this.batchSize) {
-        this.flush();
-      }
-    } else if (status === 410) {
-      this.warn(`CMCD: ${this.url} responded 410, stopped until the next session`);
-      this.stopped = 'gone';
-      this.queue = [];
-      this.clearRetryTimer();
-    } else if (status === 429 || status >= 500) {
-      this.retry(records, getRetryAfter(response));
     } else {
       // Not retryable, e.g. 400, 403, or a redirect that was not followed (status 0 or 3xx)
       this.warn(`CMCD: ${this.url} responded ${status}, reports dropped`);
     }
+    // The endpoint responded, so the backoff restarts.
+    this.failures = 0;
+    if (this.queue.length >= this.batchSize) {
+      this.flush();
+    }
   }
 
   /** Keeps the records and retries with exponential backoff. Records added meanwhile join the next batch. */
-  private retry(records: string[], retryAfter: number): void {
+  private retry(records: string[], retryAfter: number, flushId: number): void {
     if (this.stopped) {
       return;
     }
     this.queue = records.concat(this.queue);
     this.trimQueue();
-    this.failures++;
-    const backoff = RETRY_BASE_DELAY_MS * Math.pow(2, this.failures - 1);
+    if (flushId !== this.lastFailedFlush) {
+      this.lastFailedFlush = flushId;
+      this.failures++;
+    }
+    const backoff = Math.min(RETRY_BASE_DELAY_MS * Math.pow(2, this.failures - 1), RETRY_MAX_DELAY_MS);
     this.clearRetryTimer();
+    // The maximum applies to the backoff only, not to the server's `Retry-After`.
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.flush();
-    }, Math.min(Math.max(backoff, retryAfter), RETRY_MAX_DELAY_MS));
+    }, Math.max(backoff, retryAfter));
   }
 
   private trimQueue(): void {

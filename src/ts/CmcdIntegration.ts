@@ -234,6 +234,7 @@ export class CmcdIntegration {
     this.removePlayerListeners();
     if (this.player && this.player !== player) {
       // The source of the previous player ends without `SourceUnloaded`.
+      this.eventMode.endSource();
       this.sessionMetrics.endSource();
       this.resetSourceState();
     }
@@ -257,7 +258,9 @@ export class CmcdIntegration {
       this.isSeeking = seeking;
     };
     this.player = player;
-    on(events.SourceUnloaded, () => {
+    on(events.SourceUnloaded, (event?: PlayerEventBase) => {
+      // Before the reset, so a quit report carries the state of the source
+      this.eventMode.endSource(eventTime(event));
       this.sessionMetrics.endSource();
       this.resetSourceState();
     });
@@ -282,7 +285,7 @@ export class CmcdIntegration {
         if (this.playRequestedAt !== null) {
           const startupDelay = eventTime(event) - this.playRequestedAt;
           this.startupDelay.set(startupDelay);
-          this.eventMode.targets.forEach((target) => target.state.setStartupDelay(startupDelay));
+          this.eventMode.forEachState((state) => state.setStartupDelay(startupDelay));
         }
       }
     });
@@ -332,7 +335,7 @@ export class CmcdIntegration {
     if (this.keys[key]) {
       this.targets.forEach(callback);
     }
-    this.eventMode.targets.forEach((target) => callback(target.state));
+    this.eventMode.forEachState(callback);
   }
 
   /** `setPlayer` after the source started: takes the state that the missed events would have set. */
@@ -392,7 +395,7 @@ export class CmcdIntegration {
   private resetSessionState() {
     this.targets.forEach((target) => target.reset());
     // Not created yet when called by the constructor
-    this.eventMode?.targets.forEach((target) => target.resetSession());
+    this.eventMode?.resetSession();
     this.nextSequenceNumbers.clear();
     this.sessionErrorCodes = [];
     this.sessionRebufferings = [];

@@ -46,6 +46,7 @@ After that, you create a Bitmovin Player instance as usual, then pass the player
 ```js
 cmcdIntegration.setPlayer(player);
 ```
+`setPlayer` is meant for the initial setup. If you call it with another player, the integration starts with a new source state (Request and Event Mode).
 
 It is recommended to set the CMCD Session ID to the Analytics Impression ID as this enables you to connect CDN logs with CMCD data to Analytics sessions:
 ```js
@@ -107,7 +108,7 @@ Not implemented:
 - `tpb`: increases the fingerprinting surface and SHOULD NOT be sent by default
 - `ab`, `lab`, `tab`: only for unknown individual bitrates, which the player always knows
 - `st=ll`: the player does not expose whether a stream is low latency
-- `sta=q` (quit) and `sta=w`
+- `sta=w`, and `sta=q` (quit) in Request Mode. Event Mode reports `sta=q`.
 - Multiple values per key, e.g. `nor` with more than one object or `bl` for audio and video in one request
 
 ## CMCD v2 Event Mode
@@ -142,20 +143,20 @@ Settings per target:
 | `batchSize` | `1` | Number of reports per request |
 | `authorization` | none | Value of the `Authorization` header |
 | `customKeys` | none | Custom keys for all reports of this target |
-| `urlFilter` | `noQuery` | Part of the request URL sent in `url`: `full` (without fragment), `noQuery`, `origin`, or a function that returns the value or `null` |
+| `urlFilter` | `noQuery` | Part of the request URL sent in `url`: `full` (without fragment), `noQuery`, `origin`, or a function that returns the value. `url` is always sent: if the function returns `null` or an empty string, or throws, `noQuery` is used. If the URL cannot be parsed, it is sent unchanged. |
 
 Events:
 
 | Event | Trigger |
 | --- | --- |
-| `ps` | Play state change, with `sta`: `SourceLoaded`, `Play`, `Playing`, `Paused`, `Seek`/`Seeked`, `TimeShift`/`TimeShifted`, `StallStarted`/`StallEnded`, `PlaybackFinished`, `Error` |
+| `ps` | Play state change, with `sta`: `SourceLoaded`, `Play`, `Playing`, `Paused`, `Seek`/`Seeked`, `TimeShift`/`TimeShifted`, `StallStarted`/`StallEnded`, `PlaybackFinished`, `Error`. Quit (`sta=q`) on `SourceUnloaded`, `setPlayer` with another player, player `Destroy` and `destroy()`, if the playback started (`s` or later) and did not end (`e`) or fail (`f`). |
 | `e` | `Error`, with the error code in `ec` |
 | `t` | Interval while a source is loaded |
-| `rr` | Each response (`preprocessHttpResponse`), with `url` (before redirects and without CMCD), `rc`, `ttlb`, `ttfb` (if the player measures it), `ot`, and `cmsdd`/`cmsds` (Base64 of the `CMSD-Dynamic`/`CMSD-Static` response headers, if readable). `ts` is the request start. |
+| `rr` | Each response (`preprocessHttpResponse`), with `url` (before redirects and without CMCD), `rc`, `ttlb`, `ttfb` (if the player measures it), `ot`, and `cmsdd`/`cmsds` (Base64 of the `CMSD-Dynamic`/`CMSD-Static` response headers, if readable). `ts` is the request start. If the player retries a request, `ts` is the start of the first attempt, and `ttfb` and `ttlb` are measured from it. |
 | `b` | Page visibility changed (`visibilitychange`): with `bg` when the page became hidden, without `bg` when it became visible again |
 | `c` | `setContentId` with a different id |
 | `h` | Hostname of manifest or media requests changed (not for the first one) |
-| `m`, `um` | `Muted`, `Unmuted`. Also sent when the player or the application mutes, not only for user actions. |
+| `m`, `um` | `Muted`, `Unmuted`, and `VolumeChanged` to zero (`m`) or from zero (`um`) while not muted. A mute by the mute control and by the volume is reported once. Also sent when the player or the application mutes, not only for user actions. |
 | `pr` | `PlaybackSpeedChanged` while playing (`sta=p`), with the new rate in `pr` (omitted for 1.0). The spec does not recommend it if the rate changes often, e.g. with low-latency catch-up. |
 | `pc`, `pe` | `ViewModeChanged` to a smaller or larger view mode (picture-in-picture < inline < fullscreen), e.g. `pe` when entering and `pc` when leaving fullscreen. Size changes of the player container (`PlayerResized`) are not reported. |
 | `bc` | `VideoDownloadQualityChanged`/`AudioDownloadQualityChanged` (not for the first quality of a source) |
@@ -166,8 +167,8 @@ Each report carries `e`, `ts` (event time, epoch ms), `v=2`, `sn` (per target, s
 
 Transport per target:
 - 2xx: success.
-- 410: no more reports to this target until the application sets a new session id.
-- 429, 5xx, network errors and requests without response after 10 s: the reports are kept and sent again after 2, 4, 8, ... seconds, or after the `Retry-After` time if it is longer (max. 120 s), together with the reports created meanwhile.
+- 410: no more reports to this target until the application sets a new session id. A 410 to a request of a previous session id does not stop the target.
+- 429, 5xx, network errors and requests without response after 10 s: the reports are kept and sent again after 2, 4, 8, ... seconds (max. 120 s), or after the `Retry-After` time if it is longer, together with the reports created meanwhile. The 120 s limit does not apply to `Retry-After`. A forced send in several requests counts as one failure. Another response restarts the backoff.
 - Redirects are followed, but only 307 and 308 keep the POST body: 301, 302 and 303 turn it into a GET without reports. A followed redirect logs a console warning once. A redirect that is not followed counts as failure; its reports are dropped with a warning.
 - Other status codes: the reports are dropped with a warning.
 - Offline: the reports are kept and sent when the browser is online again.

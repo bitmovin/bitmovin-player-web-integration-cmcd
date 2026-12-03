@@ -39,6 +39,7 @@ describe('CmcdIntegration Event Mode', () => {
     paused: boolean;
     stalled: boolean;
     ended: boolean;
+    muted: boolean;
     time: number;
     source: object | null;
   };
@@ -123,7 +124,16 @@ describe('CmcdIntegration Event Mode', () => {
     jest.useFakeTimers({ now: START });
     handlers = {};
     statuses = [];
-    state = { live: false, playing: false, paused: false, stalled: false, ended: false, time: 12.3456, source: null };
+    state = {
+      live: false,
+      playing: false,
+      paused: false,
+      stalled: false,
+      ended: false,
+      muted: false,
+      time: 12.3456,
+      source: null,
+    };
     warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     fetchMock = jest.fn(() => Promise.resolve({ status: statuses.shift() || 204 })) as unknown as FetchMock;
     (globalThis as { fetch?: unknown }).fetch = fetchMock;
@@ -133,6 +143,7 @@ describe('CmcdIntegration Event Mode', () => {
       isPaused: () => state.paused,
       isStalled: () => state.stalled,
       hasEnded: () => state.ended,
+      isMuted: () => state.muted,
       getSource: () => state.source,
       getPlaybackSpeed: () => 1,
       getConfig: () => ({ playback: {} }),
@@ -334,6 +345,16 @@ describe('CmcdIntegration Event Mode', () => {
       expect(await recordsTo()).toEqual([`cid="content-id-123",e=t,sid="session-id-123",ts=${START + 30000},v=2`]);
     });
 
+    it('t: starts the interval once per target', async () => {
+      state.source = {};
+      integration = create([{ url: COLLECTOR, events: ['t'], keys: [] }]);
+      emit('sourceloaded');
+      emit('sourceloaded');
+      integration.setPlayer(mockPlayer);
+      jest.advanceTimersByTime(30000);
+      expect(await recordsTo()).toHaveLength(1);
+    });
+
     it('t: intervalMs 0 disables it', async () => {
       integration = create([{ url: COLLECTOR, intervalMs: 0 }]);
       emit('sourceloaded');
@@ -369,12 +390,63 @@ describe('CmcdIntegration Event Mode', () => {
       expect((await parsedTo())[0].url).toEqual(`"${expected}"`);
     });
 
-    it('rr: urlFilter function', async () => {
-      const urlFilter = jest.fn((url: string) => (url.indexOf('secret') !== -1 ? null : url));
+    it('rr: urlFilter function, with noQuery if it returns null or throws', async () => {
+      const urlFilter = jest.fn((url: string) => {
+        if (url.indexOf('throw') !== -1) {
+          throw new Error('filter');
+        }
+        return url.indexOf('secret') !== -1 ? null : url;
+      });
       integration = create([{ url: COLLECTOR, events: ['rr'], urlFilter }]);
       await receive(HttpRequestType.MEDIA_VIDEO, SEGMENT);
       await receive(HttpRequestType.MEDIA_VIDEO, 'https://cdn.example.com/a.m4s');
-      expect((await parsedTo()).map((record) => record.url)).toEqual([undefined, '"https://cdn.example.com/a.m4s"']);
+      await receive(HttpRequestType.MEDIA_VIDEO, 'https://cdn.example.com/throw.m4s?x=1');
+      expect((await parsedTo()).map((record) => record.url)).toEqual([
+        '"https://cdn.example.com/video/seg1.m4s"',
+        '"https://cdn.example.com/a.m4s"',
+        '"https://cdn.example.com/throw.m4s"',
+      ]);
+    });
+
+    it('rr: sends url unchanged if it cannot be parsed', async () => {
+      integration = create([{ url: COLLECTOR, events: ['rr'], urlFilter: 'origin' }]);
+      await receive(HttpRequestType.MEDIA_VIDEO, 'not-a-url');
+      expect((await parsedTo())[0].url).toEqual('"not-a-url"');
+    });
+
+    it('rr: urlFilter full sends the URL without the CMCD query argument', async () => {
+      integration = create([{ url: COLLECTOR, events: ['rr'], urlFilter: 'full' }], { useQueryArgs: true });
+      await receive(HttpRequestType.MEDIA_VIDEO, SEGMENT);
+      expect((await parsedTo())[0].url).toEqual('"https://cdn.example.com/video/seg1.m4s?token=secret"');
+    });
+
+    it('rr: a retry of the player keeps ts and measures ttfb and ttlb from the first attempt', async () => {
+      integration = create([{ url: COLLECTOR, events: ['rr'], keys: ['rc', 'ttfb', 'ttlb'] }], {
+        useQueryArgs: true,
+      });
+      const respond = (request: Awaited<ReturnType<CmcdIntegration['preprocessHttpRequest']>>, status: number) =>
+        integration.preprocessHttpResponse(HttpRequestType.MEDIA_VIDEO, {
+          request,
+          url: request.url,
+          headers: {},
+          status,
+          elapsedTime: 0.3,
+          timeToFirstByte: 0.1,
+        } as unknown as Parameters<CmcdIntegration['preprocessHttpResponse']>[1]);
+      const request = await sendRequest(HttpRequestType.MEDIA_VIDEO, SEGMENT);
+      jest.advanceTimersByTime(300);
+      await respond(request, 500);
+      jest.advanceTimersByTime(700);
+      // The player passes the same object again.
+      await integration.preprocessHttpRequest(HttpRequestType.MEDIA_VIDEO, request);
+      jest.advanceTimersByTime(300);
+      await respond(request, 200);
+      expect(
+        (await parsedTo()).map((record) => [Number(record.ts) - START, record.rc, record.ttfb, record.ttlb])
+      ).toEqual([
+        [0, '500', '100', '300'],
+        [0, '200', '1100', '1300'],
+      ]);
     });
 
     it('rr: without a known request, ts is derived from the elapsed time', async () => {
@@ -412,6 +484,23 @@ describe('CmcdIntegration Event Mode', () => {
       emit('muted');
       emit('unmuted');
       expect((await parsedTo()).map((record) => record.e)).toEqual(['m', 'um']);
+    });
+
+    it('m, um: reports the volume set to and raised from zero while not muted, once', async () => {
+      integration = create([{ url: COLLECTOR, events: ['m', 'um'], keys: [] }]);
+      const changeVolume = (sourceVolume: number, targetVolume: number) =>
+        emit('volumechanged', { sourceVolume, targetVolume });
+      changeVolume(50, 0);
+      changeVolume(0, 30);
+      changeVolume(30, 40);
+      state.muted = true;
+      emit('muted');
+      changeVolume(30, 0);
+      state.muted = false;
+      emit('unmuted');
+      // Same unmute, also as volume change
+      changeVolume(0, 40);
+      expect((await parsedTo()).map((record) => record.e)).toEqual(['m', 'um', 'm', 'um']);
     });
 
     it('pr: reports playback rate changes while playing only', async () => {
@@ -592,6 +681,26 @@ describe('CmcdIntegration Event Mode', () => {
       ]);
     });
 
+    it('sends bs after a new session id during a rebuffering', async () => {
+      integration = create([{ url: COLLECTOR, events: ['ce'], keys: ['bs'] }]);
+      startPlayback();
+      state.stalled = true;
+      emit('stallstarted');
+      integration.setSessionId('new-session');
+      integration.sendCustomEvent('during');
+      expect((await parsedTo()).map((record) => record.bs)).toEqual(['?1']);
+    });
+
+    it('adds the custom keys of a target to its reports only', async () => {
+      integration = create([
+        { url: COLLECTOR, events: ['ce'], keys: [], customKeys: [new CustomKey('com.example-a', '1')] },
+        { url: OTHER_COLLECTOR, events: ['ce'], keys: [] },
+      ]);
+      integration.sendCustomEvent('x');
+      expect((await parsedTo())[0]['com.example-a']).toEqual('"1"');
+      expect((await parsedTo(OTHER_COLLECTOR))[0]['com.example-a']).toBeUndefined();
+    });
+
     it('sends bs while the rebuffering lasts', async () => {
       integration = create([{ url: COLLECTOR, events: ['ps', 'ce'], keys: ['bs'] }]);
       startPlayback();
@@ -664,6 +773,31 @@ describe('CmcdIntegration Event Mode', () => {
       } finally {
         Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
       }
+    });
+
+    it('410 drops the reports queued meanwhile, also after a new session id', async () => {
+      let respond: (response: FetchResponse) => void = () => undefined;
+      fetchMock.mockImplementationOnce(() => new Promise((resolve) => (respond = resolve)));
+      integration = create([{ url: COLLECTOR, events: ['ce'], keys: [] }]);
+      integration.sendCustomEvent('a');
+      integration.sendCustomEvent('queued');
+      respond({ status: 410 });
+      await settle();
+      integration.setSessionId('next-session');
+      integration.sendCustomEvent('c');
+      expect((await parsedTo()).map((record) => record.cen)).toEqual(['"a"', '"c"']);
+    });
+
+    it('a 410 to a request of the previous session does not stop the target', async () => {
+      let respond: (response: FetchResponse) => void = () => undefined;
+      fetchMock.mockImplementationOnce(() => new Promise((resolve) => (respond = resolve)));
+      integration = create([{ url: COLLECTOR, events: ['ce'], keys: [] }]);
+      integration.sendCustomEvent('a');
+      integration.setSessionId('next-session');
+      respond({ status: 410 });
+      await settle();
+      integration.sendCustomEvent('b');
+      expect((await parsedTo()).map((record) => record.cen)).toEqual(['"a"', '"b"']);
     });
 
     it('stops a target after 410 and keeps sending to others', async () => {
@@ -878,6 +1012,172 @@ describe('CmcdIntegration Event Mode', () => {
       emit('sourceloaded');
       jest.advanceTimersByTime(3000);
       expect(await recordsTo()).toHaveLength(3);
+    });
+  });
+
+  describe('source end, player change and destroy', () => {
+    const otherHandlers: Record<string, ((event?: unknown) => void)[]> = {};
+    const otherPlayer = () =>
+      ({
+        ...mockPlayer,
+        getSource: () => ({}),
+        getDownloadedVideoData: () => ({ id: 'v9', bitrate: 2_000_000, isAuto: true }),
+        on: (event: string, handler: (event?: unknown) => void) => (otherHandlers[event] ||= []).push(handler),
+        off: (event: string, handler: (event?: unknown) => void) => {
+          otherHandlers[event] = (otherHandlers[event] || []).filter((registered) => registered !== handler);
+        },
+      } as unknown as PlayerAPI);
+    const emitOther = (event: string, data: object = {}) =>
+      (otherHandlers[event] || [])
+        .slice()
+        .forEach((handler) => handler({ type: event, timestamp: Date.now(), ...data }));
+
+    beforeEach(() => {
+      Object.keys(otherHandlers).forEach((event) => delete otherHandlers[event]);
+    });
+
+    it.each([
+      ['SourceUnloaded', () => emit('sourceunloaded')],
+      ['destroy()', () => integration.destroy()],
+      ['player Destroy', () => emit('destroy')],
+      ['another player', () => integration.setPlayer(otherPlayer())],
+    ])('q: reports quit on %s after playback started', async (_name, trigger) => {
+      integration = create([{ url: COLLECTOR, events: ['ps'], keys: [], batchSize: 10 }]);
+      emit('sourceloaded');
+      startPlayback();
+      trigger();
+      expect((await parsedTo()).map((record) => record.sta).slice(0, 4)).toEqual(['d', 's', 'p', 'q']);
+    });
+
+    it.each([
+      [
+        'before playback',
+        () => {
+          emit('sourceloaded');
+        },
+      ],
+      [
+        'after the end',
+        () => {
+          startPlayback();
+          state.ended = true;
+          emit('playbackfinished');
+        },
+      ],
+      [
+        'after a fatal error',
+        () => {
+          startPlayback();
+          emit('error', { code: 1 });
+        },
+      ],
+    ])('q: does not report quit %s', async (_name, play) => {
+      integration = create([{ url: COLLECTOR, events: ['ps'], keys: [] }]);
+      play();
+      emit('sourceunloaded');
+      integration.destroy();
+      expect((await parsedTo()).map((record) => record.sta)).not.toContain('q');
+    });
+
+    it('setPlayer with another player starts with a new source state', async () => {
+      integration = create([{ url: COLLECTOR, events: ['ps', 't', 'abs', 'abe', 'bc'], keys: ['br'], batchSize: 10 }]);
+      state.source = {};
+      emit('sourceloaded');
+      startPlayback();
+      emit('adbreakstarted');
+      emit('videodownloadqualitychanged', {
+        sourceQualityId: 'v1',
+        targetQualityId: 'v2',
+        targetQuality: { bitrate: 1_000_000 },
+      });
+      jest.advanceTimersByTime(20000);
+      await settle();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      integration.setPlayer(otherPlayer());
+      // The reports of the previous player are sent at once.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await settle();
+      emitOther('adbreakfinished');
+      // The interval starts again with the new player.
+      jest.advanceTimersByTime(29999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(1);
+      expect((await parsedTo()).map((record) => [record.e, record.sta, record.br])).toEqual([
+        ['ps', 'd', '(4200;v 256;a)'],
+        ['ps', 's', '(4200;v 256;a)'],
+        ['ps', 'p', '(4200;v 256;a)'],
+        ['abs', undefined, '(4200;v 256;a)'],
+        ['bc', undefined, '(1000;v 256;a)'],
+        ['ps', 'q', '(1000;v 256;a)'],
+        // Current play state of the new player, which has a source
+        ['ps', 'p', '(2000;v 256;a)'],
+        ['t', undefined, '(2000;v 256;a)'],
+      ]);
+    });
+
+    it('setPlayer with the same player changes nothing', async () => {
+      integration = create([{ url: COLLECTOR, events: ['ps', 't', 'abe'], keys: [] }]);
+      state.source = {};
+      emit('sourceloaded');
+      startPlayback();
+      emit('adbreakstarted');
+      jest.advanceTimersByTime(20000);
+      integration.setPlayer(mockPlayer);
+      emit('adbreakfinished');
+      jest.advanceTimersByTime(10000);
+      expect((await parsedTo()).map((record) => [record.e, record.sta])).toEqual([
+        ['ps', 'd'],
+        ['ps', 's'],
+        ['ps', 'p'],
+        ['abe', undefined],
+        ['t', undefined],
+      ]);
+    });
+
+    it('stays off after destroy(), with a warning for setPlayer and sendCustomEvent', async () => {
+      integration = create([{ url: COLLECTOR, events: ['ps', 't', 'm', 'ce'], keys: [] }]);
+      integration.destroy();
+      state.source = {};
+      integration.setPlayer(mockPlayer);
+      expect(handlers.sourceloaded || []).toHaveLength(0);
+      expect(handlers.muted || []).toHaveLength(0);
+      expect(jest.getTimerCount()).toBe(0);
+      integration.sendCustomEvent('late');
+      jest.advanceTimersByTime(60000);
+      expect(await recordsTo()).toHaveLength(0);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('does not report for a new player'));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('custom event not sent'));
+    });
+
+    it('destroy() removes all page listeners', () => {
+      // Target name, event and callback
+      const added: unknown[][] = [];
+      const removed: unknown[][] = [];
+      const spies = ([window, document] as EventTarget[]).map((target) => {
+        const name = target === window ? 'window' : 'document';
+        return [
+          jest.spyOn(target, 'addEventListener').mockImplementation((event, callback) => {
+            added.push([name, event, callback]);
+          }),
+          jest.spyOn(target, 'removeEventListener').mockImplementation((event, callback) => {
+            removed.push([name, event, callback]);
+          }),
+        ];
+      });
+      try {
+        integration = create([{ url: COLLECTOR }]);
+        expect(added.map((call) => call.slice(0, 2))).toEqual([
+          ['window', 'pagehide'],
+          ['document', 'visibilitychange'],
+          ['window', 'online'],
+        ]);
+        integration.destroy();
+        expect(removed).toHaveLength(3);
+        expect(removed).toEqual(added);
+      } finally {
+        spies.forEach((pair) => pair.forEach((spy) => spy.mockRestore()));
+      }
     });
   });
 

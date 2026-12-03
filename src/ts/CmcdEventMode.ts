@@ -15,6 +15,7 @@ import {
   PlaybackSpeedChangedEvent,
   VideoDownloadQualityChangedEvent,
   ViewModeChangedEvent,
+  VolumeChangedEvent,
 } from 'bitmovin-player';
 import {
   CmcdCustomKey,
@@ -26,6 +27,7 @@ import {
   CmcdVersionNumbers,
 } from './Cmcd';
 import { CmcdEventReporter, CmcdEventTarget } from './CmcdEventTarget';
+import { CmcdDestinationState } from './CmcdDestinationState';
 
 /** State that the integration tracks */
 export interface CmcdEventSource {
@@ -54,6 +56,15 @@ export function attempt<T>(fn: () => T): T | undefined {
   }
 }
 
+/** Play states that end the playback of a source, so no quit (`q`) follows */
+const FINAL_PLAY_STATES: (CmcdPlayStateToken | null)[] = [
+  null,
+  CmcdPlayStateToken.Preloading,
+  CmcdPlayStateToken.Ended,
+  CmcdPlayStateToken.FatalError,
+  CmcdPlayStateToken.Quit,
+];
+
 /** Base64 of the header value (case-insensitive name), or `undefined` */
 function headerToBase64(headers: { [name: string]: string } | undefined, name: string): string | undefined {
   const lowerName = name.toLowerCase();
@@ -72,9 +83,10 @@ function toMilliseconds(seconds: number | undefined): number | undefined {
 }
 
 export class CmcdEventMode {
-  public readonly targets: CmcdEventReporter[] = [];
   public readonly isEnabled: boolean = false;
+  private readonly targets: CmcdEventReporter[] = [];
   private player?: PlayerAPI;
+  private isDestroyed = false;
   /** Last reported play state, `null` if none for the current source */
   private playState: CmcdPlayStateToken | null = null;
   /** Hostname of the last manifest or media request */
@@ -83,8 +95,10 @@ export class CmcdEventMode {
   private downloadBitrates: { audio?: number; video?: number } = {};
   private isAdBreakActive = false;
   private isAdActive = false;
-  /** Start time and URL before CMCD per request. The player passes the same object for retries. */
-  private requests = new WeakMap<HttpRequest, { url: string; time: number }>();
+  /** Last reported `m` or `um`, to report a mute by the mute control and by the volume once */
+  private lastMuteEvent: 'm' | 'um' | null = null;
+  /** First start time and URL before CMCD per request. The player passes the same object for retries. */
+  private requests = new WeakMap<HttpRequest, { url: string; time: number; isRetried: boolean }>();
   private pageListeners: { target: EventTarget; event: string; callback: () => void }[] = [];
 
   constructor(
@@ -123,13 +137,23 @@ export class CmcdEventMode {
     }
   }
 
-  /** Registers the player listeners with `on`, which the integration removes when the player changes. */
+  /**
+   * Registers the player listeners with `on`, which the integration removes when the player changes.
+   * Another player ends the source of the previous one. The integration calls `endSource` before, while
+   * its state still describes the previous player.
+   */
   public setPlayer(player: PlayerAPI, on: CmcdPlayerEventRegistration): void {
+    if (this.isDestroyed) {
+      this.warn('CMCD: Event Mode is destroyed and does not report for a new player');
+      return;
+    }
+    if (this.player && this.player !== player) {
+      this.endSource();
+      this.lastMuteEvent = null;
+    }
     this.player = player;
     const events = player.exports.PlayerEvent;
-    const report = (type: CmcdEventType) => (event?: PlayerEventBase) => this.report(type, this.timeOf(event));
     const onPlayStateEvent = (event?: PlayerEventBase) => this.reportPlayState(event);
-
     const startIntervals = () =>
       this.targets.forEach((target) =>
         target.startInterval(() => {
@@ -141,12 +165,6 @@ export class CmcdEventMode {
     on(events.SourceLoaded, (event?: PlayerEventBase) => {
       startIntervals();
       this.reportPlayState(event);
-    });
-    on(events.SourceUnloaded, () => {
-      this.targets.forEach((target) => target.stopInterval());
-      this.playState = null;
-      this.downloadBitrates = {};
-      this.flush(true);
     });
     for (const event of [
       events.Play,
@@ -164,17 +182,26 @@ export class CmcdEventMode {
     on(events.StallStarted, (event?: PlayerEventBase) => {
       this.reportPlayState(event);
       // After the `ps` report, which does not carry `bs` yet
-      if (this.playState === CmcdPlayStateToken.Rebuffering) {
-        this.targets.forEach((target) => target.markStarved());
-      }
+      this.markStarvedIfRebuffering();
     });
     // The integration buffers the error code (`ec`) before.
     on(events.Error, (event?: PlayerEventBase) => {
       this.report('e', this.timeOf(event));
       this.reportPlayState(event);
     });
-    on(events.Muted, report('m'));
-    on(events.Unmuted, report('um'));
+    // `m`/`um`: the mute control, or the volume set to or raised from zero while not muted
+    on(events.Muted, (event?: PlayerEventBase) => this.reportMute('m', event));
+    on(events.Unmuted, (event?: PlayerEventBase) => this.reportMute('um', event));
+    on(events.VolumeChanged, (event?: VolumeChangedEvent) => {
+      if (!event || attempt(() => player.isMuted()) !== false) {
+        return;
+      }
+      if (event.sourceVolume > 0 && event.targetVolume === 0) {
+        this.reportMute('m', event);
+      } else if (event.sourceVolume === 0 && event.targetVolume > 0) {
+        this.reportMute('um', event);
+      }
+    });
     // Only while playing, as the spec requires
     on(events.PlaybackSpeedChanged, (event?: PlaybackSpeedChangedEvent) => {
       if (event && this.playState === CmcdPlayStateToken.Playing) {
@@ -242,7 +269,36 @@ export class CmcdEventMode {
     // The source may be loaded before `setPlayer`.
     if (attempt(() => player.getSource())) {
       startIntervals();
+      this.reportPlayState();
     }
+  }
+
+  /**
+   * The source ends (unload, other player or destroy): reports quit (`q`) if the playback did not end,
+   * sends the queued reports and resets the source state.
+   */
+  public endSource(time = Date.now()): void {
+    if (FINAL_PLAY_STATES.indexOf(this.playState) === -1) {
+      this.playState = CmcdPlayStateToken.Quit;
+      this.report('ps', time, { sta: CmcdPlayStateToken.Quit });
+    }
+    this.targets.forEach((target) => target.stopInterval());
+    this.playState = null;
+    this.downloadBitrates = {};
+    this.isAdActive = false;
+    this.isAdBreakActive = false;
+    this.flush(true);
+  }
+
+  /** Calls `callback` with the state of each target. */
+  public forEachState(callback: (state: CmcdDestinationState) => void): void {
+    this.targets.forEach((target) => callback(target.state));
+  }
+
+  /** New session id. An ongoing rebuffering is reported with `bs` in the new session. */
+  public resetSession(): void {
+    this.targets.forEach((target) => target.resetSession());
+    this.markStarvedIfRebuffering();
   }
 
   public onContentIdChanged(): void {
@@ -250,6 +306,10 @@ export class CmcdEventMode {
   }
 
   public sendCustomEvent(name: string, customKeys: CmcdCustomKey[]): void {
+    if (this.isDestroyed) {
+      this.warn('CMCD: Event Mode is destroyed, custom event not sent');
+      return;
+    }
     if (typeof name !== 'string' || !CUSTOM_EVENT_NAME_REGEX.test(name)) {
       this.warn(`CMCD: custom event name '${name}' not sent, needs 1 to 64 printable ASCII characters`);
       return;
@@ -262,8 +322,11 @@ export class CmcdEventMode {
     try {
       const time = Date.now();
       // A retry keeps the first start time and URL.
-      if (!this.requests.has(request)) {
-        this.requests.set(request, { url: originalUrl, time });
+      const pending = this.requests.get(request);
+      if (pending) {
+        pending.isRetried = true;
+      } else {
+        this.requests.set(request, { url: originalUrl, time, isRetried: false });
       }
 
       if (!CONTENT_REQUEST_TYPE_REGEX.test(type)) {
@@ -293,8 +356,15 @@ export class CmcdEventMode {
         data.rc = response.status;
       }
       const elapsedMs = toMilliseconds(response.elapsedTime);
+      const ttfbMs = toMilliseconds(response.timeToFirstByte);
       data.ttlb = elapsedMs;
-      data.ttfb = toMilliseconds(response.timeToFirstByte);
+      data.ttfb = ttfbMs;
+      if (pending && pending.isRetried) {
+        // `ttfb` and `ttlb` are measured from the first attempt, which is `ts`. The player measures the last attempt only.
+        data.ttlb = Date.now() - pending.time;
+        data.ttfb =
+          elapsedMs !== undefined && ttfbMs !== undefined ? Math.max(data.ttlb - (elapsedMs - ttfbMs), 0) : undefined;
+      }
       data.cmsdd = headerToBase64(response.headers, 'CMSD-Dynamic');
       data.cmsds = headerToBase64(response.headers, 'CMSD-Static');
 
@@ -311,8 +381,13 @@ export class CmcdEventMode {
     this.targets.forEach((target) => target.flush(force));
   }
 
-  /** Sends the queued reports, then stops all targets and removes the page listeners. */
+  /** Ends the source (see `endSource`), then stops all targets and removes the page listeners. For good. */
   public destroy(): void {
+    if (this.isDestroyed) {
+      return;
+    }
+    this.endSource();
+    this.isDestroyed = true;
     this.targets.forEach((target) => target.destroy());
     for (const listener of this.pageListeners) {
       listener.target.removeEventListener(listener.event, listener.callback);
@@ -328,6 +403,20 @@ export class CmcdEventMode {
   private addPageListener(target: EventTarget, event: string, callback: () => void) {
     this.pageListeners.push({ target, event, callback });
     target.addEventListener(event, callback);
+  }
+
+  private markStarvedIfRebuffering() {
+    if (this.playState === CmcdPlayStateToken.Rebuffering) {
+      this.forEachState((state) => state.markStarved());
+    }
+  }
+
+  /** Reports `m` or `um`, unless it was the last of both. */
+  private reportMute(type: 'm' | 'um', event?: PlayerEventBase) {
+    if (type !== this.lastMuteEvent) {
+      this.lastMuteEvent = type;
+      this.report(type, this.timeOf(event));
+    }
   }
 
   private timeOf(event?: PlayerEventBase): number {
