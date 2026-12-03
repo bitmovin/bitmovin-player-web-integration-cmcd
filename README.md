@@ -98,7 +98,7 @@ Additional keys in v2:
 | `dfa` | Dropped frames since session start, video requests only, also when 0 | `getDroppedVideoFrames()` |
 | `ltc` | Live latency | `lowlatency.getLatency()` |
 
-Rebuffering excludes stalls during startup and seeking; a seek ends an ongoing rebuffering. In v2, `bs` is reported once to each origin after a stall. With `PlaybackConfig.autoplay`, `msd` is measured from the `Play` event of the autoplay.
+Rebuffering excludes stalls during startup and seeking; a seek ends an ongoing rebuffering. In v2, `bs` is reported once to each origin after a stall. With `PlaybackConfig.autoplay`, `msd` is measured from the `Play` event of the autoplay. If the browser blocks the autoplay, `msd` is measured from the next `Play` event.
 
 `sn`, `bsa`, `bsda`, `dfa` and `msd` continue across sources until the application sets a new session id with `setSessionId`. A new session id resets them. `bs`, `bsd` and `ec` are buffered per origin for up to 16 origins (`CmcdConfig.maxOrigins`); the least recently used origin is dropped. `sn` keeps increasing for a dropped origin.
 

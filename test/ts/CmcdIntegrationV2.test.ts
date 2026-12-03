@@ -481,6 +481,19 @@ describe('CmcdIntegration v2', () => {
       expect((await dataOf()).msd).toBe(400);
     });
 
+    it('is measured from the play event after a blocked autoplay', async () => {
+      state.autoplay = true;
+      emit('play', { timestamp: 1000 });
+      state.paused = true;
+      emit('paused', { timestamp: 1010 });
+      expect((await dataOf()).sta).toBe('a');
+
+      state.paused = false;
+      startPlayback(60_000, 60_500);
+
+      expect((await dataOf()).msd).toBe(500);
+    });
+
     it('is measured from the first play event', async () => {
       emit('play', { timestamp: 1000 });
       emit('play', { timestamp: 1100 });
