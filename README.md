@@ -46,7 +46,6 @@ After that, you create a Bitmovin Player instance as usual, then pass the player
 ```js
 cmcdIntegration.setPlayer(player);
 ```
-`setPlayer` is meant for the initial setup. If you call it with another player, the integration starts with a new source state (Request and Event Mode).
 
 It is recommended to set the CMCD Session ID to the Analytics Impression ID as this enables you to connect CDN logs with CMCD data to Analytics sessions:
 ```js
