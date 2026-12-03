@@ -5,7 +5,7 @@
 import {
   CMCD_V2_EVENT_KEYS,
   CmcdCustomKey,
-  CmcdEventData,
+  CmcdEventDataV2,
   cmcdDataToEventRecord,
   cmcdEventRecordsToBody,
   CmcdEventType,
@@ -196,7 +196,7 @@ export class CmcdEventReporter {
    * Queues the report of `data`, which holds the event and state keys. Adds `sn`, the buffered keys
    * (sent once, also if filtered), `bs` and `url` from `requestUrl`, then applies the key filter.
    */
-  public report(data: CmcdEventData, requestUrl?: string, customKeys: CmcdCustomKey[] = []): void {
+  public report(data: CmcdEventDataV2, requestUrl?: string, customKeys: CmcdCustomKey[] = []): void {
     this.state.addTo(data, CMCD_V2_EVENT_KEYS);
     if (this.state.takeStarved()) {
       data.bs = true;
@@ -211,7 +211,7 @@ export class CmcdEventReporter {
     }
     if (this.keys) {
       const requiredKey = EVENT_REQUIRED_KEY[data.e!];
-      for (const key of Object.keys(data) as (keyof CmcdEventData)[]) {
+      for (const key of Object.keys(data) as (keyof CmcdEventDataV2)[]) {
         if (this.keys.indexOf(key) === -1 && MANDATORY_KEYS.indexOf(key) === -1 && key !== requiredKey) {
           delete data[key];
         }

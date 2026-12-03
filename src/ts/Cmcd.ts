@@ -89,7 +89,7 @@ export interface CmcdTypedValue {
   type: CmcdObjectTypeToken;
 }
 
-/** v2: plain value, which gets the object type of the request as parameter, or values per object type */
+/** v2 Event Mode: plain value, or values per object type */
 export type CmcdListValue = number | CmcdTypedValue[];
 
 export interface CmcdHeaders {
@@ -117,9 +117,9 @@ export enum CmcdHeaderType {
  */
 export interface CmcdDataV1 {
   /** Encoded bitrate in kbps */
-  br?: CmcdListValue;
+  br?: number;
   /** Buffer length in ms */
-  bl?: CmcdListValue;
+  bl?: number;
   /** Buffer starvation since the prior request */
   bs?: boolean;
   /** Content id, max. 64 characters */
@@ -129,7 +129,7 @@ export interface CmcdDataV1 {
   /** Deadline in ms */
   dl?: number;
   /** Measured throughput in kbps */
-  mtp?: CmcdListValue;
+  mtp?: number;
   /** Next object request, path relative to the current request */
   nor?: string;
   /** Next range request, e.g. `12323-48763` */
@@ -149,7 +149,7 @@ export interface CmcdDataV1 {
   /** Startup, seek or recovery after a buffer-empty event */
   su?: boolean;
   /** Top bitrate in kbps */
-  tb?: CmcdListValue;
+  tb?: number;
   /** CMCD version */
   v?: CmcdVersionNumbers;
 }
@@ -169,13 +169,13 @@ export interface CmcdDataV2 extends CmcdDataV1 {
   /** Player error codes since the prior request */
   ec?: string[];
   /** Lowest bitrate in kbps */
-  lb?: CmcdListValue;
+  lb?: number;
   /** Live latency in ms */
   ltc?: number;
   /** Media start delay in ms */
   msd?: number;
   /** Playhead bitrate in kbps */
-  pb?: CmcdListValue;
+  pb?: number;
   /** Playhead time in ms, epoch ms for live with a wallclock */
   pt?: number;
   /** Sequence number */
@@ -183,11 +183,24 @@ export interface CmcdDataV2 extends CmcdDataV1 {
   /** Play state */
   sta?: CmcdPlayStateToken;
   /** Target buffer length in ms */
-  tbl?: CmcdListValue;
+  tbl?: number;
 }
 
-/** CMCD v2 Event Mode data: the v2 Request Mode keys and the Event Mode keys. */
-export interface CmcdEventData extends CmcdDataV2 {
+/** Keys that Event Mode sends as Inner List with a value per object type, e.g. `br=(3000;v 128;a)` */
+type CmcdListKey = 'bl' | 'br' | 'lb' | 'mtp' | 'pb' | 'tb' | 'tbl';
+
+/**
+ * CMCD v2 Event Mode data: the v2 Request Mode keys and the Event Mode keys. A report has no object type,
+ * so the list keys can carry a value per object type.
+ */
+export interface CmcdEventDataV2 extends Omit<CmcdDataV2, CmcdListKey> {
+  bl?: CmcdListValue;
+  br?: CmcdListValue;
+  lb?: CmcdListValue;
+  mtp?: CmcdListValue;
+  pb?: CmcdListValue;
+  tb?: CmcdListValue;
+  tbl?: CmcdListValue;
   /** Custom event name, max. 64 characters */
   cen?: string;
   /** Base64 of the `CMSD-Dynamic` response header */
@@ -244,7 +257,7 @@ export interface CmcdKeyInfo {
 /** `cid` and `sid` need a maximum length in every version. */
 type CmcdIdKeyInfo = CmcdKeyInfo & { maxLength: number };
 
-export type CmcdKeyTable<T extends CmcdDataV1 = CmcdEventData> = { [K in keyof T]?: CmcdKeyInfo } & {
+export type CmcdKeyTable<T extends object = CmcdEventDataV2> = { [K in keyof T]?: CmcdKeyInfo } & {
   cid: CmcdIdKeyInfo;
   sid: CmcdIdKeyInfo;
 };
@@ -313,7 +326,7 @@ export const CMCD_V2_KEYS: CmcdKeyTable<CmcdDataV2> = {
 };
 
 /** v2 keys that are only allowed in Event Mode */
-export const CMCD_V2_EVENT_ONLY_KEYS: { [K in Exclude<keyof CmcdEventData, keyof CmcdDataV2>]?: CmcdKeyInfo } = {
+export const CMCD_V2_EVENT_ONLY_KEYS: { [K in Exclude<keyof CmcdEventDataV2, keyof CmcdDataV2>]?: CmcdKeyInfo } = {
   cen: { type: 'string', maxLength: 64, events: ['ce'] },
   cmsdd: { type: 'string', events: ['rr'] },
   cmsds: { type: 'string', events: ['rr'] },
@@ -328,7 +341,11 @@ export const CMCD_V2_EVENT_ONLY_KEYS: { [K in Exclude<keyof CmcdEventData, keyof
 };
 
 /** Keys of v2 Event Mode */
-export const CMCD_V2_EVENT_KEYS: CmcdKeyTable<CmcdEventData> = Object.assign({}, CMCD_V2_EVENT_ONLY_KEYS, CMCD_V2_KEYS);
+export const CMCD_V2_EVENT_KEYS: CmcdKeyTable<CmcdEventDataV2> = Object.assign(
+  {},
+  CMCD_V2_EVENT_ONLY_KEYS,
+  CMCD_V2_KEYS
+);
 
 /** Key table per version (Request Mode) */
 export const CMCD_KEYS: { [version: number]: CmcdKeyTable<CmcdDataV2> } = {
@@ -455,7 +472,7 @@ type CmcdMemberEncoder = (
   key: string,
   value: CmcdValue,
   info: CmcdKeyInfo | undefined,
-  data: CmcdEventData,
+  data: CmcdEventDataV2,
   forHeader: boolean
 ) => string | null;
 
@@ -471,7 +488,7 @@ const MEMBER_ENCODERS: { [version: number]: CmcdMemberEncoder } = {
  * Event Mode uses the v2 Event Mode keys. Keys that are not allowed for the event type `data.e` are not sent.
  */
 function toEntries(
-  data: CmcdEventData,
+  data: CmcdEventDataV2,
   customKeys: CmcdCustomKey[],
   forHeader: boolean,
   isEventMode = false
@@ -493,7 +510,7 @@ function toEntries(
     }
   };
 
-  for (const key of Object.keys(data) as (keyof CmcdEventData)[]) {
+  for (const key of Object.keys(data) as (keyof CmcdEventDataV2)[]) {
     const info = keys[key];
     const value = data[key];
     if (info && value !== undefined && value !== null && isAllowed(info)) {
@@ -552,7 +569,7 @@ export function cmcdDataToUrlParameter(data: CmcdDataV2, customKeys: CmcdCustomK
  * v2 Event Mode: one record of an `application/cmcd` body. As a query argument payload, but not URL encoded.
  * Always v2 (CTA-5004-B 5.2), also if Request Mode uses v1.
  */
-export function cmcdDataToEventRecord(data: CmcdEventData, customKeys: CmcdCustomKey[] = []): string {
+export function cmcdDataToEventRecord(data: CmcdEventDataV2, customKeys: CmcdCustomKey[] = []): string {
   return joinMembers(toEntries(Object.assign({}, data, { v: CmcdVersionNumbers.v2 }), customKeys, false, true));
 }
 

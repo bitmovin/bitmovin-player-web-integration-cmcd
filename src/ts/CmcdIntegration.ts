@@ -28,7 +28,7 @@ import {
   CMCD_V2_EVENT_KEYS,
   CmcdCustomKey,
   CmcdDataV2,
-  CmcdEventData,
+  CmcdEventDataV2,
   cmcdDataToHeader,
   cmcdDataToUrlParameter,
   CmcdKeyTable,
@@ -511,8 +511,8 @@ export class CmcdIntegration {
   }
 
   /** Event Mode: the keys of the state that this class tracks */
-  private getEventStateData(): CmcdEventData {
-    const data: CmcdEventData = {
+  private getEventStateData(): CmcdEventDataV2 {
+    const data: CmcdEventDataV2 = {
       bsa: this.sessionMetrics.getRebufferingCount(),
       bsda: this.sessionMetrics.getRebufferingDuration(),
     };

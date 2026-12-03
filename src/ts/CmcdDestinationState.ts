@@ -1,4 +1,4 @@
-import { CmcdEventData, CmcdKeyTable } from './Cmcd';
+import { CmcdEventDataV2, CmcdKeyTable } from './Cmcd';
 
 /** Maximum number of `bsd` durations kept per destination until its next report. The oldest are dropped. */
 export const MAX_PENDING_REBUFFERINGS = 32;
@@ -54,7 +54,7 @@ export class CmcdDestinationState {
   }
 
   /** Adds `sn` and the buffered keys that `keys` contains. Buffered keys are sent once. */
-  public addTo(data: CmcdEventData, keys: CmcdKeyTable): void {
+  public addTo(data: CmcdEventDataV2, keys: CmcdKeyTable): void {
     if (keys.sn) {
       data.sn = this.sequenceNumber++;
     }

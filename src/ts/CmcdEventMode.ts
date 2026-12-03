@@ -19,7 +19,7 @@ import {
 } from 'bitmovin-player';
 import {
   CmcdCustomKey,
-  CmcdEventData,
+  CmcdEventDataV2,
   CmcdEventType,
   CmcdObjectTypeToken,
   CmcdPlayStateToken,
@@ -32,7 +32,7 @@ import { CmcdDestinationState } from './CmcdDestinationState';
 /** State that the integration tracks */
 export interface CmcdEventSource {
   /** State keys, including the media keys per object type, except `br` */
-  getStateData(): CmcdEventData;
+  getStateData(): CmcdEventDataV2;
   getPlayState(): CmcdPlayStateToken;
 }
 
@@ -351,7 +351,7 @@ export class CmcdEventMode {
     try {
       const request = response.request;
       const pending = request ? this.requests.get(request) : undefined;
-      const data: CmcdEventData = { ot: objectType };
+      const data: CmcdEventDataV2 = { ot: objectType };
       if (typeof response.status === 'number') {
         data.rc = response.status;
       }
@@ -436,7 +436,7 @@ export class CmcdEventMode {
   private report(
     type: CmcdEventType,
     time: number,
-    eventData: CmcdEventData = {},
+    eventData: CmcdEventDataV2 = {},
     requestUrl?: string,
     customKeys: CmcdCustomKey[] = [],
     onlyTarget?: CmcdEventReporter
@@ -460,8 +460,8 @@ export class CmcdEventMode {
   }
 
   /** Keys that describe the player and session state, the same for all targets */
-  private gatherSnapshot(): CmcdEventData {
-    const data: CmcdEventData = attempt(() => this.source.getStateData()) || {};
+  private gatherSnapshot(): CmcdEventDataV2 {
+    const data: CmcdEventDataV2 = attempt(() => this.source.getStateData()) || {};
     if (this.hostname && this.hostname.length <= MAX_HOSTNAME_LENGTH) {
       data.h = this.hostname;
     }

@@ -8,7 +8,7 @@ import {
   RETRY_MAX_DELAY_MS,
   REQUEST_TIMEOUT_MS,
 } from '../../src/ts/CmcdEventTarget';
-import { CmcdEventData, CmcdPlayStateToken, CmcdVersionNumbers } from '../../src/ts/Cmcd';
+import { CmcdEventDataV2, CmcdPlayStateToken, CmcdVersionNumbers } from '../../src/ts/Cmcd';
 
 const URL = 'https://collector.example.com/cmcd';
 
@@ -42,7 +42,7 @@ describe('CmcdEventReporter', () => {
   const bodies = () => fetchMock.mock.calls.map((call) => call[1].body);
   const create = (config: Partial<CmcdEventTarget> = {}) =>
     new CmcdEventReporter({ url: URL, events: ['ce'], keys: [], ...config }, warn);
-  const add = (reporter: CmcdEventReporter, name: string, data: CmcdEventData = {}) =>
+  const add = (reporter: CmcdEventReporter, name: string, data: CmcdEventDataV2 = {}) =>
     reporter.report({ e: 'ce', cen: name, ts: 1, v: CmcdVersionNumbers.v2, ...data });
   /** Adds an `rr` record of about `size` bytes */
   const addLarge = (reporter: CmcdEventReporter, size: number) =>
