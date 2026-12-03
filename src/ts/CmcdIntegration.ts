@@ -151,7 +151,7 @@ const MEDIA_OBJECT_TYPES: string[] = [
   CmcdObjectTypeToken.InitSegment,
 ];
 
-interface SourceState {
+interface PlaybackState {
   stalledSinceLastRequest: boolean;
   currentVideoQuality: { bandwidth: number; id: string } | null;
   currentAudioQuality: { bandwidth: number; id: string } | null;
@@ -168,7 +168,7 @@ interface SourceState {
   hasFatalError: boolean;
 }
 
-function createSourceState(): SourceState {
+function createPlaybackState(): PlaybackState {
   return {
     stalledSinceLastRequest: false,
     currentVideoQuality: null,
@@ -193,8 +193,8 @@ export class CmcdIntegration {
   /** Keys of the configured version. Data of other keys is not collected. */
   private keys: CmcdKeyTable;
   private player?: PlayerAPI;
-  /** State of the current source, reset on a new source */
-  private source = createSourceState();
+  /** Playback state of the loaded source, reset when the source is unloaded or the player is replaced */
+  private playbackState = createPlaybackState();
   private warnOnce = createWarnOnce();
   /** Player event listeners, to remove them from a replaced player */
   private listeners: { event: PlayerEvent; callback: (event?: any) => void }[] = [];
@@ -256,7 +256,7 @@ export class CmcdIntegration {
       // The source of the previous player ends without `SourceUnloaded`.
       this.eventMode.endSource();
       this.sessionMetrics.endSource();
-      this.resetSourceState();
+      this.resetPlaybackState();
     }
 
     const events = player.exports.PlayerEvent;
@@ -274,36 +274,36 @@ export class CmcdIntegration {
         // Rebuffering excludes seeking.
         this.endRebuffering(eventTime(event));
       }
-      this.source.isSeekingOrTimeshiftingOrStartup = seeking;
-      this.source.isSeeking = seeking;
+      this.playbackState.isSeekingOrTimeshiftingOrStartup = seeking;
+      this.playbackState.isSeeking = seeking;
     };
     this.player = player;
     on(events.SourceUnloaded, (event?: PlayerEventBase) => {
       // Before the reset, so a quit report carries the state of the source
       this.eventMode.endSource(eventTime(event));
       this.sessionMetrics.endSource();
-      this.resetSourceState();
+      this.resetPlaybackState();
     });
     on(events.StallStarted, (event?: PlayerEventBase) => {
-      this.source.stalledSinceLastRequest = true;
+      this.playbackState.stalledSinceLastRequest = true;
       this.targets.forEach((target) => target.markStarved());
-      this.source.isSeekingOrTimeshiftingOrStartup = true;
+      this.playbackState.isSeekingOrTimeshiftingOrStartup = true;
       // Rebuffering excludes stalls during startup and seeking.
-      if (this.source.hasStarted && !this.source.isSeeking) {
+      if (this.playbackState.hasStarted && !this.playbackState.isSeeking) {
         this.sessionMetrics.startRebuffering(eventTime(event));
       }
     });
     on(events.StallEnded, (event?: PlayerEventBase) => {
-      this.source.isSeekingOrTimeshiftingOrStartup = false;
+      this.playbackState.isSeekingOrTimeshiftingOrStartup = false;
       this.endRebuffering(eventTime(event));
     });
     // Startup ends when playback begins. Without this, `su` is sent until the first seek or stall.
     on(events.Playing, (event?: PlayerEventBase) => {
-      this.source.isSeekingOrTimeshiftingOrStartup = false;
-      if (!this.source.hasStarted) {
-        this.source.hasStarted = true;
-        if (this.source.playRequestedAt !== null) {
-          const startupDelay = eventTime(event) - this.source.playRequestedAt;
+      this.playbackState.isSeekingOrTimeshiftingOrStartup = false;
+      if (!this.playbackState.hasStarted) {
+        this.playbackState.hasStarted = true;
+        if (this.playbackState.playRequestedAt !== null) {
+          const startupDelay = eventTime(event) - this.playbackState.playRequestedAt;
           this.startupDelay.set(startupDelay);
           this.eventMode.forEachState((state) => state.setStartupDelay(startupDelay));
         }
@@ -318,21 +318,21 @@ export class CmcdIntegration {
     if (this.keys.sta || this.keys.msd || hasEventMode) {
       // Also fired for `PlaybackConfig.autoplay`, which calls `play()`
       on(events.Play, (event?: PlayerEventBase) => {
-        if (!this.source.hasStarted && this.source.playRequestedAt === null) {
-          this.source.playRequestedAt = eventTime(event);
+        if (!this.playbackState.hasStarted && this.playbackState.playRequestedAt === null) {
+          this.playbackState.playRequestedAt = eventTime(event);
         }
       });
       // A pause before playback starts (e.g. blocked autoplay) cancels the play request. `msd` starts at the next `Play`.
       on(events.Paused, () => {
-        if (!this.source.hasStarted) {
-          this.source.playRequestedAt = null;
+        if (!this.playbackState.hasStarted) {
+          this.playbackState.playRequestedAt = null;
         }
       });
     }
     if (this.keys.sta || this.keys.ec || hasEventMode) {
       // Errors are fatal. Warnings are not reported, as their codes overlap with error codes.
       on(events.Error, (event?: ErrorEvent) => {
-        this.source.hasFatalError = true;
+        this.playbackState.hasFatalError = true;
         if (event) {
           const errorCode = String(event.code);
           if (this.keys.ec && this.sessionErrorCodes.indexOf(errorCode) === -1) {
@@ -343,7 +343,7 @@ export class CmcdIntegration {
       });
     }
 
-    this.initSourceState(player);
+    this.initPlaybackState(player);
     if (hasEventMode) {
       this.eventMode.setPlayer(player, on);
       on(events.Destroy, () => this.destroy());
@@ -359,11 +359,11 @@ export class CmcdIntegration {
   }
 
   /** `setPlayer` after the source started: takes the state that the missed events would have set. */
-  private initSourceState(player: PlayerAPI) {
+  private initPlaybackState(player: PlayerAPI) {
     try {
       if (player.getSource() && player.isPlaying()) {
-        this.source.hasStarted = true;
-        this.source.isSeekingOrTimeshiftingOrStartup = false;
+        this.playbackState.hasStarted = true;
+        this.playbackState.isSeekingOrTimeshiftingOrStartup = false;
       }
     } catch {
       // Unknown state: as before the first event
@@ -397,8 +397,8 @@ export class CmcdIntegration {
   }
 
   /** Clears all state that belongs to the previously loaded source. */
-  private resetSourceState() {
-    this.source = createSourceState();
+  private resetPlaybackState() {
+    this.playbackState = createPlaybackState();
   }
 
   /** Clears all state that belongs to the previous session id. Known origins are kept as report destinations. */
@@ -414,12 +414,12 @@ export class CmcdIntegration {
   }
 
   public onVideoAdaptation = (data: VideoAdaptationData) => {
-    this.source.currentVideoQuality = data.representations.filter((rep) => rep.id === data.suggested)[0];
+    this.playbackState.currentVideoQuality = data.representations.filter((rep) => rep.id === data.suggested)[0];
     return data.suggested;
   };
 
   public onAudioAdaptation = (data: AudioAdaptationData) => {
-    this.source.currentAudioQuality = data.representations.filter((rep) => rep.id === data.suggested)[0];
+    this.playbackState.currentAudioQuality = data.representations.filter((rep) => rep.id === data.suggested)[0];
     return data.suggested;
   };
 
@@ -470,10 +470,10 @@ export class CmcdIntegration {
     const kbps = (bytes * 8) / time / 1000;
 
     if (type === (this.player?.exports.HttpRequestType.MEDIA_AUDIO || 'media/audio')) {
-      this.source.lastMeasuredThroughputAudio = Math.round(kbps * 100) / 100;
+      this.playbackState.lastMeasuredThroughputAudio = Math.round(kbps * 100) / 100;
     }
     if (type === (this.player?.exports.HttpRequestType.MEDIA_VIDEO || 'media/video')) {
-      this.source.lastMeasuredThroughputVideo = Math.round(kbps * 100) / 100;
+      this.playbackState.lastMeasuredThroughputVideo = Math.round(kbps * 100) / 100;
     }
     return Promise.resolve(response);
   };
@@ -535,8 +535,8 @@ export class CmcdIntegration {
     if (this.isValidId('sid', this.sessionId, CMCD_V2_EVENT_KEYS)) {
       data.sid = this.sessionId;
     }
-    if (this.source.manifestType) {
-      data.sf = this.source.manifestType;
+    if (this.playbackState.manifestType) {
+      data.sf = this.playbackState.manifestType;
     }
     const player = this.player;
     if (!player) {
@@ -548,7 +548,7 @@ export class CmcdIntegration {
       data.pr = player.isPlaying() ? player.getPlaybackSpeed() : 0;
       const isLive = player.isLive();
       data.st = isLive ? CmcdStreamTypeToken.Live : CmcdStreamTypeToken.Vod;
-      if (this.source.hasStarted) {
+      if (this.playbackState.hasStarted) {
         data.pt = this.getPlayheadTime(isLive);
         data.ltc = this.getLatency(isLive);
       }
@@ -596,15 +596,15 @@ export class CmcdIntegration {
       data.sid = this.sessionId;
     }
 
-    const isStartup = this.source.isSeekingOrTimeshiftingOrStartup;
+    const isStartup = this.playbackState.isSeekingOrTimeshiftingOrStartup;
     if (isStartup) {
       data.su = true;
     }
 
     // v2: per origin. v1: since the prior request.
     const target = this.keys.sn ? this.targets.get(toOrigin(request.url)) : null;
-    const starved = target ? target.takeStarved() : this.source.stalledSinceLastRequest;
-    this.source.stalledSinceLastRequest = false;
+    const starved = target ? target.takeStarved() : this.playbackState.stalledSinceLastRequest;
+    this.playbackState.stalledSinceLastRequest = false;
     const isBufferStarvation = starved || this.player.isStalled();
     if (isBufferStarvation) {
       data.bs = true;
@@ -657,7 +657,7 @@ export class CmcdIntegration {
       data.bsda = this.sessionMetrics.getRebufferingDuration();
     }
 
-    if (!this.source.hasStarted) {
+    if (!this.playbackState.hasStarted) {
       return;
     }
     const isLive = player.isLive();
@@ -701,23 +701,23 @@ export class CmcdIntegration {
   /** Play state as perceived by the user at request time */
   private getPlayState(): CmcdPlayStateToken {
     const player = this.player!;
-    if (this.source.hasFatalError) {
+    if (this.playbackState.hasFatalError) {
       return CmcdPlayStateToken.FatalError;
     }
     if (player.hasEnded()) {
       return CmcdPlayStateToken.Ended;
     }
-    if (!this.source.hasStarted) {
+    if (!this.playbackState.hasStarted) {
       // Blocked autoplay: the player pauses before playback starts.
       if (player.isPaused()) {
         return CmcdPlayStateToken.Paused;
       }
       const isAutoplay = !!player.getConfig().playback?.autoplay;
-      return this.source.playRequestedAt !== null || isAutoplay
+      return this.playbackState.playRequestedAt !== null || isAutoplay
         ? CmcdPlayStateToken.Starting
         : CmcdPlayStateToken.Preloading;
     }
-    if (this.source.isSeeking) {
+    if (this.playbackState.isSeeking) {
       return CmcdPlayStateToken.Seeking;
     }
     if (player.isStalled()) {
@@ -750,16 +750,16 @@ export class CmcdIntegration {
   private getStreamingType(type: HttpRequestType): CmcdStreamingFormatToken | null {
     const requestTypes = this.player?.exports.HttpRequestType;
     if (type === requestTypes?.MANIFEST_DASH) {
-      this.source.manifestType = CmcdStreamingFormatToken.MpegDash;
+      this.playbackState.manifestType = CmcdStreamingFormatToken.MpegDash;
     } else if (type === requestTypes?.MANIFEST_HLS_MASTER) {
-      this.source.manifestType = CmcdStreamingFormatToken.Hls;
+      this.playbackState.manifestType = CmcdStreamingFormatToken.Hls;
     } else if (type === requestTypes?.MANIFEST_SMOOTH) {
-      this.source.manifestType = CmcdStreamingFormatToken.Smooth;
-    } else if (type === requestTypes?.MANIFEST_HLS_VARIANT && !this.source.manifestType) {
-      this.source.manifestType = CmcdStreamingFormatToken.Hls;
+      this.playbackState.manifestType = CmcdStreamingFormatToken.Smooth;
+    } else if (type === requestTypes?.MANIFEST_HLS_VARIANT && !this.playbackState.manifestType) {
+      this.playbackState.manifestType = CmcdStreamingFormatToken.Hls;
     }
 
-    return this.source.manifestType;
+    return this.playbackState.manifestType;
   }
 
   private getObjectType(type: HttpRequestType): CmcdObjectTypeToken {
@@ -799,7 +799,7 @@ export class CmcdIntegration {
     }
 
     const isAudio = mediaType === 'audio';
-    const currentQuality = isAudio ? this.source.currentAudioQuality : this.source.currentVideoQuality;
+    const currentQuality = isAudio ? this.playbackState.currentAudioQuality : this.playbackState.currentVideoQuality;
 
     if (currentQuality && currentQuality.bandwidth) {
       data.br = Math.round(currentQuality.bandwidth / 1000);
@@ -832,7 +832,9 @@ export class CmcdIntegration {
     const player = this.player!;
     const isAudio = mediaType === 'audio';
     const state: CmcdMediaState = {};
-    const throughput = isAudio ? this.source.lastMeasuredThroughputAudio : this.source.lastMeasuredThroughputVideo;
+    const throughput = isAudio
+      ? this.playbackState.lastMeasuredThroughputAudio
+      : this.playbackState.lastMeasuredThroughputVideo;
     if (throughput) {
       state.mtp = throughput;
     }
