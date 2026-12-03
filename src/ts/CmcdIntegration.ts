@@ -255,6 +255,12 @@ export class CmcdIntegration {
           this.playRequestedAt = eventTime(event);
         }
       });
+      // A pause before playback starts (e.g. blocked autoplay) cancels the play request. `msd` starts at the next `Play`.
+      on(events.Paused, () => {
+        if (!this.hasStarted) {
+          this.playRequestedAt = null;
+        }
+      });
     }
     if (this.keys.sta || this.keys.ec) {
       // Errors are fatal. Warnings are not reported, as their codes overlap with error codes.
